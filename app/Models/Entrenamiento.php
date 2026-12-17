@@ -110,6 +110,29 @@ class Entrenamiento extends Model
         };
     }
 
+    public function tieneIntentosFallidos(int $destino): bool
+    {
+        return Interaccion::query()->where('seguimiento_entrenamiento_id', $this->id)
+            ->where('etapa_seguimiento', $destino)
+            ->where('contactado', false)
+            ->exists();
+    }
+
+    public function seguimientoEditableId(int $destino): ?int
+    {
+        // Si ya hubo intentos en la etapa, la fecha se edita en el propio intento.
+        if ($this->tieneIntentosFallidos($destino)) {
+            return null;
+        }
+
+        return Interaccion::query()
+            ->where('seguimiento_entrenamiento_id', $this->id)
+            ->where('contactado', true)
+            ->orderByDesc('etapa_seguimiento')
+            ->orderByDesc('id')
+            ->value('id');
+    }
+
     public static function queryEtapasPendientes(?int $entrenamientoId = null, ?int $excluirInteraccionId = null): Builder
     {
         $actual = DB::table('entrenamientos AS candidato')
@@ -123,9 +146,25 @@ class Entrenamiento extends Model
         $etapas = null;
 
         foreach (self::VENTANAS as $etapa => $ventana) {
+            // Un intento de la propia etapa prevalece sobre la fecha sugerida desde la anterior.
+            $reprogramacion = DB::table('interacciones AS r')
+                ->select('r.nueva_fecha_contacto')
+                ->whereColumn('r.seguimiento_entrenamiento_id', 'e.id')
+                ->whereColumn('r.paciente_id', 'e.paciente_id')
+                ->where('r.etapa_reprogramada', $etapa)
+                ->whereNull('r.deleted_at')
+                ->whereNotNull('r.nueva_fecha_contacto')
+                ->when($excluirInteraccionId !== null, fn (Builder $query) => $query->where('r.id', '!=', $excluirInteraccionId))
+                ->orderBy('r.contactado')
+                ->orderByDesc('r.fecha')
+                ->orderByDesc('r.hora')
+                ->orderByDesc('r.id')
+                ->limit(1);
+
             $query = DB::table('entrenamientos AS e')
-                ->selectRaw("e.id AS entrenamiento_id, e.paciente_id, ? AS motivo, $etapa AS etapa, e.{$ventana}_inicio AS fecha", [
+                ->selectRaw("e.id AS entrenamiento_id, e.paciente_id, ? AS motivo, $etapa AS etapa, COALESCE(({$reprogramacion->toSql()}), e.{$ventana}_inicio) AS fecha", [
                     self::motivoEtapa($etapa)->value,
+                    ...$reprogramacion->getBindings(),
                 ])
                 ->where('e.activo', true)
                 ->where('e.id', $actual)
