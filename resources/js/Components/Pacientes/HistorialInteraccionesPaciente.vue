@@ -333,11 +333,43 @@ onMounted(() => {
                 <div class="col-12 py-2 align-content-center">
                     {{ interaccionSelected.seguimiento_pregunta_e ?? '-' }}
                 </div>
-                <div class="col-12 py-2 align-content-center fw-bold">
-                    Agenda una visita domiciliaria o un re-entrenamiento
+            </div>
+            <div
+                v-if="interaccionSelected.fecha_reentrenamiento || interaccionSelected.hora_reentrenamiento || interaccionSelected.lugar_reentrenamiento"
+                class="row"
+            >
+                <div v-if="interaccionSelected.fecha_reentrenamiento" class="col-12 col-md-6 col-lg-4 mb-sm-3">
+                    <div class="row">
+                        <div class="col-12 col-sm-4 col-xl-4 py-2 align-content-center fw-bold">
+                            Fecha de re-entrenamiento
+                        </div>
+                        <div class="col-12 col-sm-8 col-xl-6 py-2 align-content-center">
+                            {{ interaccionSelected.fecha_reentrenamiento }}
+                        </div>
+                    </div>
                 </div>
-                <div class="col-12 py-2 align-content-center">
-                    {{ interaccionSelected.seguimiento_pregunta_f ?? '-' }}
+                <div v-if="interaccionSelected.hora_reentrenamiento" class="col-12 col-md-6 col-lg-4 mb-sm-3">
+                    <div class="row">
+                        <div class="col-12 col-sm-4 col-xl-4 py-2 align-content-center fw-bold">
+                            Hora de re-entrenamiento
+                        </div>
+                        <div class="col-12 col-sm-8 col-xl-6 py-2 align-content-center">
+                            {{ interaccionSelected.hora_reentrenamiento }}
+                        </div>
+                    </div>
+                </div>
+                <div v-if="interaccionSelected.lugar_reentrenamiento" class="col-12 col-md-6 col-lg-4 mb-sm-3">
+                    <div class="row">
+                        <div class="col-12 col-sm-4 col-xl-4 py-2 align-content-center fw-bold">
+                            Lugar de re-entrenamiento
+                        </div>
+                        <div class="col-12 col-sm-8 col-xl-6 py-2 align-content-center">
+                            {{ interaccionSelected.lugar_reentrenamiento }}
+                            <span v-if="interaccionSelected.lugar_reentrenamiento_otro">
+                                ({{ interaccionSelected.lugar_reentrenamiento_otro }})
+                            </span>
+                        </div>
+                    </div>
                 </div>
             </div>
             <div
@@ -495,10 +527,10 @@ onMounted(() => {
                 </div>
             </div>
             <div
-                v-if="interaccionSelected.contactado == 0"
+                v-if="interaccionSelected.contactado == 0 || interaccionSelected.fecha_proximo_contacto"
                 class="row"
             >
-                <div class="col-12 col-md-6 col-lg-4 mb-sm-3">
+                <div v-if="interaccionSelected.contactado == 0" class="col-12 col-md-6 col-lg-4 mb-sm-3">
                     <div class="row">
                         <div class="col-12 col-sm-4 col-xl-4 py-2 align-content-center fw-bold">
                             Motivo de reprogramación
@@ -508,7 +540,7 @@ onMounted(() => {
                         </div>
                     </div>
                 </div>
-                <div class="col-12 col-md-6 col-lg-4 mb-sm-3">
+                <div v-if="interaccionSelected.fecha_proximo_contacto" class="col-12 col-md-6 col-lg-4 mb-sm-3">
                     <div class="row">
                         <div class="col-12 col-sm-4 col-xl-4 py-2 align-content-center fw-bold">
                             Nueva fecha de contacto
