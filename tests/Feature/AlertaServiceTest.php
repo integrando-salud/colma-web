@@ -4,10 +4,13 @@ namespace Tests\Feature;
 
 use App\Enums\MotivoInteraccion;
 use App\Models\Alerta;
+use App\Models\Entrenamiento;
 use App\Models\EstadoAnimo;
 use App\Models\Glucosa;
 use App\Models\Paciente;
 use App\Models\PresionArterial;
+use App\Models\TratamientoVersion;
+use App\Models\User;
 use App\Services\AlertaService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -134,6 +137,143 @@ class AlertaServiceTest extends TestCase
         ]);
         $this->assertSame('2026-06-10', $alerta->fecha->toDateString());
         $this->assertSame('2026-06-13', $alerta->fecha_contacto->toDateString());
+    }
+
+    public function test_genera_una_alerta_al_cumplirse_14_dias_y_vuelve_a_contar_tras_iniciar_otra_sesion(): void
+    {
+        $paciente = $this->crearPaciente();
+        $entrenamiento = $this->crearEntrenamiento($paciente);
+        $sesiones = $entrenamiento->tratamientoVersion->sesiones();
+        $primera = $sesiones->create(['semana' => 1, 'sesion' => 1]);
+        $primerElemento = $primera->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+        $otroElemento = $primera->elementos()->create(['tipo' => 'VIDEO', 'orden' => 1, 'contenido' => []]);
+        $segunda = $sesiones->create(['semana' => 1, 'sesion' => 2]);
+        $segundoElemento = $segunda->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+        $sesiones->create(['semana' => 1, 'sesion' => 3])->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+
+        $this->travelTo(Carbon::parse('2026-08-15 11:59:59'));
+        $this->registrarProgreso($entrenamiento, $primerElemento->id);
+
+        $this->travelTo(Carbon::parse('2026-08-28 23:59:59'));
+        $this->registrarProgreso($entrenamiento, $otroElemento->id);
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-08-29 00:00:00'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
+        $this->assertDatabaseHas('alertas', [
+            'paciente_id' => $paciente->id,
+            'tipo' => 'operativa',
+            'descripcion' => MotivoInteraccion::NO_COMPLETA_SESIONES->value,
+        ]);
+        $alerta = $paciente->alertas()->firstOrFail();
+        $this->assertSame('2026-08-29', $alerta->fecha->toDateString());
+        $this->assertSame('2026-09-01', $alerta->fecha_contacto->toDateString());
+        $alerta->update(['revisado' => now()]);
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-08-30 12:00:00'));
+        $this->registrarProgreso($entrenamiento, $segundoElemento->id);
+        $this->travelTo(Carbon::parse('2026-09-13 00:00:00'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
+        $this->assertSame(2, $paciente->alertas()->count());
+    }
+
+    public function test_cuenta_desde_el_entrenamiento_y_exige_una_sesion_habilitada_sin_progreso(): void
+    {
+        $paciente = $this->crearPaciente();
+        $entrenamiento = $this->crearEntrenamiento($paciente);
+        $sesiones = $entrenamiento->tratamientoVersion->sesiones();
+        $sesiones->create(['semana' => 1, 'sesion' => 1]);
+        $sesiones->create(['semana' => 4, 'sesion' => 1])->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+
+        $this->travelTo(Carbon::parse('2026-08-15 00:00:00'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $sesiones->create(['semana' => 1, 'sesion' => 2])->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+        $this->travelTo(Carbon::parse('2026-08-14 23:59:59'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-08-15 00:00:00'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
+    }
+
+    public function test_genera_una_alerta_de_conexion_por_periodo_de_14_dias_calendario_sin_ingreso(): void
+    {
+        $paciente = $this->crearPaciente();
+        $usuario = $this->crearUsuarioDelPaciente($paciente, '2026-08-15 23:59:59');
+
+        $this->travelTo(Carbon::parse('2026-08-28 23:59:59 UTC'));
+        $this->artisan('alertas:problemas-de-conexion')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-08-29 00:00:00 UTC'));
+        $this->artisan('alertas:problemas-de-conexion')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
+        $motivo = MotivoInteraccion::PROBLEMAS_CONEXION->value;
+        $alerta = $paciente->alertas()->firstOrFail();
+        $this->assertSame('operativa', $alerta->tipo);
+        $this->assertSame($motivo, $alerta->descripcion);
+        $this->assertSame($this->service->recomendacionesOperativas()[$motivo], $alerta->recomendacion);
+        $this->assertSame('2026-09-01', $alerta->fecha_contacto->toDateString());
+        $alerta->update(['revisado' => now()]);
+        $this->artisan('alertas:problemas-de-conexion')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-08-30 12:00:00 UTC'));
+        $this->withToken($usuario->createToken('mobile-app')->plainTextToken)
+            ->postJson('/api/registrar-ingreso')->assertNoContent();
+        $this->artisan('alertas:problemas-de-conexion')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-09-13 00:00:00 UTC'));
+        $this->artisan('alertas:problemas-de-conexion')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
+        $this->assertSame(2, $paciente->alertas()->where('descripcion', $motivo)->count());
+    }
+
+    public function test_omite_pacientes_inactivos_y_usuarios_sin_ingreso_o_sin_rol_de_paciente(): void
+    {
+        $this->crearUsuarioDelPaciente($this->crearPaciente(), null);
+        $inactivo = $this->crearPaciente();
+        $this->crearUsuarioDelPaciente($inactivo, '2026-08-01 00:00:00');
+        $inactivo->update(['activo' => false]);
+
+        $this->crearUsuarioDelPaciente($this->crearPaciente(), '2026-08-01 00:00:00', User::ROL_PROMOTOR);
+
+        $this->travelTo(Carbon::parse('2026-08-29 08:00:00 UTC'));
+        $this->artisan('alertas:problemas-de-conexion')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+        $this->assertDatabaseCount('alertas', 0);
+    }
+
+    private function crearUsuarioDelPaciente(Paciente $paciente, ?string $ultimoAcceso, string $rol = User::ROL_PACIENTE): User
+    {
+        $usuario = User::create([
+            'nombre' => $paciente->nombre,
+            'sexo' => $paciente->sexo,
+            'documento' => $paciente->documento,
+            'email' => $paciente->email,
+            'password' => 'secreto',
+            'ultimo_acceso' => $ultimoAcceso,
+        ]);
+        $usuario->assign($rol);
+        $paciente->usuario()->associate($usuario)->save();
+
+        return $usuario;
+    }
+
+    private function crearEntrenamiento(Paciente $paciente): Entrenamiento
+    {
+        $version = TratamientoVersion::create(['pais' => 'AR', 'tipo' => 'DIABETES', 'hash' => str_repeat('a', 64)]);
+
+        return $paciente->entrenamientos()->create(array_merge([
+            'tratamiento_version_id' => $version->id, 'fecha' => '2026-08-01', 'activo' => true,
+        ], array_fill_keys(array_keys(Entrenamiento::DIAS_SUMA), '2026-08-01')));
+    }
+
+    private function registrarProgreso(Entrenamiento $entrenamiento, int $elementoId): void
+    {
+        $entrenamiento->progresoElementos()->create([
+            'paciente_id' => $entrenamiento->paciente_id,
+            'tratamiento_elemento_id' => $elementoId,
+            'completado' => true,
+            'fecha_estado' => now(),
+            'fecha_sincronizacion' => now(),
+        ]);
     }
 
     private function crearPaciente(): Paciente

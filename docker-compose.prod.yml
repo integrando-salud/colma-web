@@ -28,6 +28,22 @@ services:
     depends_on:
       - mysql
 
+  scheduler:
+    restart: unless-stopped
+    init: true
+    build:
+      context: .
+      dockerfile: docker/php/Dockerfile
+      target: production
+    image: colma-php:8.4-production
+    user: www-data
+    command: ["php", "artisan", "schedule:work"]
+    volumes:
+      - ./:/var/www/html
+      - ./docker/config/php/production.ini:/usr/local/etc/php/conf.d/zz-colma.ini:ro
+    depends_on:
+      - mysql
+
   node:
     image: node:24.22.2-bookworm-slim
     working_dir: /var/www/html
