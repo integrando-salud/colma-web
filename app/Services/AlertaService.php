@@ -8,14 +8,20 @@ use App\Models\EstadoAnimo;
 use App\Models\Glucosa;
 use App\Models\Paciente;
 use App\Models\PresionArterial;
+use App\Models\User;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class AlertaService
 {
     public const int DIAS_HASTA_CONTACTO_ALERTA_OPERATIVA = 3;
+
+    private const int DIAS_SIN_SESION_NUEVA = 14;
+
+    private const int DIAS_SIN_INGRESO = 14;
 
     /**
      * Devuelve las recomendaciones de seguimiento para cada motivo de alerta operativa.
@@ -190,5 +196,127 @@ class AlertaService
             'fecha_contacto' => $this->fechaContactoOperativa($fecha),
             'recomendacion' => $recomendaciones[MotivoInteraccion::PEDIDO_AYUDA->value],
         ]);
+    }
+
+    public function generarAlertasPorSesionesSinIniciar(): int
+    {
+        $fecha = now();
+        $generadas = 0;
+
+        Paciente::query()
+            ->where('activo', true)
+            ->whereHas('entrenamientos', fn ($query) => $query->where('activo', true))
+            ->select('id')
+            ->eachById(function (Paciente $paciente) use ($fecha, &$generadas) {
+                $generadas += (int) $this->registrarAlertaPorSesionesSinIniciar($paciente->id, $fecha);
+            });
+
+        return $generadas;
+    }
+
+    private function registrarAlertaPorSesionesSinIniciar(int $pacienteId, CarbonInterface $fecha): bool
+    {
+        return DB::transaction(function () use ($pacienteId, $fecha) {
+            $paciente = Paciente::query()->where('activo', true)->lockForUpdate()->find($pacienteId);
+            $entrenamiento = $paciente?->entrenamientos()->where('activo', true)->latest()->orderByDesc('id')->first();
+
+            if (! $entrenamiento?->tratamientoVersion) {
+                return false;
+            }
+
+            $inicio = $entrenamiento->fecha->copy()->startOfDay();
+            $hoy = $fecha->copy()->startOfDay();
+            $limite = $hoy->copy()->subDays(self::DIAS_SIN_SESION_NUEVA);
+            if ($inicio->gt($limite)) {
+                return false;
+            }
+
+            $semanasHabilitadas = intdiv((int) $inicio->diffInDays($hoy), 7) + 1;
+            $sesionesHabilitadas = $entrenamiento->tratamientoVersion->sesiones()
+                ->where('semana', '<=', $semanasHabilitadas)
+                ->has('elementos')
+                ->pluck('id');
+
+            // created_at conserva cuándo llegó el primer progreso aunque cambie el estado del elemento.
+            $primerProgresoPorSesion = $entrenamiento->progresoElementos()
+                ->where('progreso_elementos.paciente_id', $pacienteId)
+                ->join('tratamiento_elementos', 'tratamiento_elementos.id', '=', 'progreso_elementos.tratamiento_elemento_id')
+                ->whereIn('tratamiento_elementos.tratamiento_sesion_id', $sesionesHabilitadas)
+                ->groupBy('tratamiento_elementos.tratamiento_sesion_id')
+                ->selectRaw('MIN(progreso_elementos.created_at) AS primer_progreso')
+                ->pluck('primer_progreso');
+
+            if ($primerProgresoPorSesion->count() === $sesionesHabilitadas->count()) {
+                return false;
+            }
+
+            $ultimoInicio = max($inicio->toDateTimeString(), $primerProgresoPorSesion->max() ?? '');
+            if (substr($ultimoInicio, 0, 10) > $limite->toDateString()) {
+                return false;
+            }
+
+            return $this->registrarAlertaOperativaDelPeriodo(
+                $paciente, MotivoInteraccion::NO_COMPLETA_SESIONES, $fecha, $ultimoInicio,
+            );
+        }, 3);
+    }
+
+    public function generarAlertasPorProblemasDeConexion(): int
+    {
+        $fecha = now('UTC');
+        // El límite exclusivo incluye cualquier ingreso del día que queda 14 días atrás.
+        $limite = $fecha->copy()->startOfDay()->subDays(self::DIAS_SIN_INGRESO)->addDay();
+        $generadas = 0;
+
+        Paciente::query()
+            ->where('activo', true)
+            ->whereHas('usuario', fn ($query) => $query->withoutTrashed()->where('ultimo_acceso', '<', $limite))
+            ->select('id')
+            ->eachById(function (Paciente $paciente) use ($fecha, $limite, &$generadas) {
+                $generadas += (int) $this->registrarAlertaPorProblemasDeConexion($paciente->id, $fecha, $limite);
+            });
+
+        return $generadas;
+    }
+
+    private function registrarAlertaPorProblemasDeConexion(int $pacienteId, CarbonInterface $fecha, CarbonInterface $limite): bool
+    {
+        return DB::transaction(function () use ($pacienteId, $fecha, $limite) {
+            $paciente = Paciente::query()->where('activo', true)->lockForUpdate()->find($pacienteId);
+            $usuario = $paciente?->usuario()
+                ->withoutTrashed()
+                ->whereIs(User::ROL_PACIENTE)
+                ->where('ultimo_acceso', '<', $limite)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $usuario) {
+                return false;
+            }
+
+            $primerDiaDeAlerta = $usuario->ultimo_acceso->copy()->startOfDay()->addDays(self::DIAS_SIN_INGRESO);
+
+            return $this->registrarAlertaOperativaDelPeriodo(
+                $paciente, MotivoInteraccion::PROBLEMAS_CONEXION, $fecha, $primerDiaDeAlerta->toDateTimeString(),
+            );
+        }, 3);
+    }
+
+    private function registrarAlertaOperativaDelPeriodo(Paciente $paciente, MotivoInteraccion $motivo, CarbonInterface $fecha, string $inicioPeriodo): bool
+    {
+        if ($paciente->alertas()->withTrashed()->where('tipo', 'operativa')
+            ->where('descripcion', $motivo->value)->where('created_at', '>=', $inicioPeriodo)->exists()) {
+            return false;
+        }
+
+        $paciente->alertas()->create([
+            'tipo' => 'operativa',
+            'descripcion' => $motivo->value,
+            'fecha' => $fecha,
+            'fecha_contacto' => $this->fechaContactoOperativa($fecha),
+            'recomendacion' => $this->recomendacionesOperativas()[$motivo->value],
+        ]);
+
+        return true;
     }
 }
