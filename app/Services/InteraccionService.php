@@ -47,6 +47,7 @@ class InteraccionService
             $interaccion->fill([
                 'seguimiento_entrenamiento_id' => $seguimiento['entrenamiento'] ?? null,
                 'etapa_seguimiento' => $seguimiento['etapa'] ?? null,
+                'etapa_reprogramada' => $seguimiento['etapa_reprogramada'] ?? null,
                 'paciente_id' => $data['paciente_id'],
                 // user_id identifica siempre a quien creó la interacción.
                 // El último usuario que la modificó se guarda por separado.
@@ -135,7 +136,7 @@ class InteraccionService
         });
     }
 
-    /** @return array{entrenamiento: int, etapa: int, siguiente_fecha: ?string}|null */
+    /** @return array{entrenamiento: int, etapa: int, etapa_reprogramada: ?int, siguiente_fecha: ?string}|null */
     private function resolverEtapaSeguimiento(Interaccion $interaccion, array $data): ?array
     {
         $motivo = MotivoInteraccion::from($data['motivo']);
@@ -194,17 +195,45 @@ class InteraccionService
             throw ValidationException::withMessages(['motivo' => 'La etapa de seguimiento cambió. Volvé a abrir el formulario.']);
         }
 
-        $siguienteFecha = $motivo === MotivoInteraccion::AGENDAR_CITA_FINAL
-            ? $this->fechaDatabase(data_get($data, 'fecha_cita'))
-            : $pendientes->first(fn ($pendiente) => (int) $pendiente->etapa !== (int) $etapa)?->fecha;
+        $siguiente = $pendientes->first(fn ($pendiente) => (int) $pendiente->etapa !== (int) $etapa);
+        $siguienteFecha = $siguiente?->fecha;
+        $destino = null;
 
-        if (! $entrenamiento->activo && $mismoMotivo) {
+        if (! $data['contactado']) {
+            $destino = (int) $etapa;
+        } elseif ($motivo === MotivoInteraccion::AGENDAR_CITA_FINAL) {
+            $siguienteFecha = $this->fechaDatabase(data_get($data, 'fecha_cita'));
+        } elseif (isset($data['etapa_reprogramada'])) {
+            $destino = (int) $data['etapa_reprogramada'];
+            $puedeReprogramar = $interaccion->exists
+                ? $mismoMotivo && $interaccion->contactado && $entrenamientoVinculado
+                    && $entrenamiento->seguimientoEditableId($destino) === $interaccion->id
+                : (int) $pendientes->first()?->etapa === (int) $etapa
+                    && ! $entrenamiento->tieneIntentosFallidos($destino);
+
+            if (! $puedeReprogramar || ! $entrenamiento->activo || $destino <= $etapa || ! $siguiente
+                || $destino !== (int) $siguiente->etapa) {
+                throw ValidationException::withMessages([
+                    'nueva_fecha_contacto' => 'La programación cambió. Volvé a abrir el formulario.',
+                ]);
+            }
+
+            // Vaciar la fecha quita la excepción y recupera la ventana original.
+            if (empty($data['nueva_fecha_contacto'])) {
+                $destino = null;
+            } else {
+                $siguienteFecha = $this->fechaDatabase($data['nueva_fecha_contacto']);
+            }
+        } elseif ($mismoMotivo && $interaccion->contactado && $entrenamientoVinculado) {
+            // Editar otros campos no debe trasladar una excepción a otra etapa.
+            $destino = $interaccion->etapa_reprogramada;
             $siguienteFecha = $interaccion->nueva_fecha_contacto?->toDateString();
         }
 
         return [
             'entrenamiento' => $entrenamiento->id,
             'etapa' => (int) $etapa,
+            'etapa_reprogramada' => $destino,
             'siguiente_fecha' => $siguienteFecha,
         ];
     }

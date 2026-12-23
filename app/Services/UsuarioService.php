@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Interaccion;
 use App\Models\Paciente;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
@@ -356,7 +357,7 @@ class UsuarioService
     /**
      * Restringe una consulta a pacientes que requieren contacto.
      *
-     * Se considera pendiente una alerta no revisada o una fecha programada sin contacto posterior.
+     * Cuenta alertas sin revisar y las mismas programaciones pendientes que el listado de pacientes.
      *
      * @param  Builder<Paciente>  $query
      * @return Builder<Paciente>
@@ -366,29 +367,8 @@ class UsuarioService
         return $query->where(function (Builder $query) {
             $query->whereHas('alertas', function (Builder $query) {
                 $query->whereNull('revisado');
-            })->orWhere(function (Builder $query) {
-                $query->whereExists(function ($subquery) {
-                    $subquery->selectRaw(1)
-                        ->from('interacciones as i_programada')
-                        ->whereColumn('i_programada.paciente_id', 'pacientes.id')
-                        ->whereNotNull('i_programada.nueva_fecha_contacto')
-                        ->whereNull('i_programada.deleted_at');
-                })->whereNotExists(function ($subquery) {
-                    $subquery->selectRaw(1)
-                        ->from('interacciones as i_contactado')
-                        ->whereColumn('i_contactado.paciente_id', 'pacientes.id')
-                        ->where('i_contactado.contactado', true)
-                        ->whereNull('i_contactado.deleted_at')
-                        ->whereRaw("
-                            i_contactado.fecha >= (
-                                SELECT MIN(i_programada_min.nueva_fecha_contacto)
-                                FROM interacciones AS i_programada_min
-                                WHERE i_programada_min.paciente_id = pacientes.id
-                                  AND i_programada_min.nueva_fecha_contacto IS NOT NULL
-                                  AND i_programada_min.deleted_at IS NULL
-                            )
-                        ");
-                });
+            })->orWhereIn('pacientes.id', function ($programados) {
+                $programados->fromSub(Interaccion::queryContactosProgramados(), 'programados')->select('paciente_id');
             });
         });
     }

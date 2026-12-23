@@ -19,6 +19,7 @@ use App\Models\PresionArterial;
 use App\Models\TratamientoVersion;
 use App\Models\User;
 use App\Services\PacienteService;
+use App\Services\UsuarioService;
 use Database\Seeders\RolesSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -421,7 +422,113 @@ class PacienteServiceTest extends TestCase
         ]))->assertSessionHasNoErrors()
             ->assertRedirect(route('dashboard.pacientes.interacciones', $paciente));
 
-        $this->assertSame('2026-11-04', $this->service->getFechaProximoContacto($paciente));
+        $this->assertSame('2026-11-05', $this->service->getFechaProximoContacto($paciente));
+    }
+
+    public function test_reprogramar_una_etapa_respeta_los_intentos_y_conserva_las_ventanas(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-04 15:00:00'));
+        $promotor = $this->crearUsuario('promotor-reprogramacion');
+        $promotor->assign(User::ROL_PROMOTOR);
+        $paciente = $this->crearPaciente(['promotor_id' => $promotor->id]);
+        $entrenamiento = $this->crearEntrenamiento($paciente, [
+            'fecha' => '2026-10-21',
+            'seguimiento_dos_semanas_inicio' => '2026-11-04',
+            'seguimiento_dos_semanas_fin' => '2026-11-11',
+            'llamada_mensual_1_inicio' => '2026-11-18',
+            'llamada_mensual_1_fin' => '2026-12-02',
+            'llamada_mensual_2_inicio' => '2026-12-16',
+        ]);
+        $ventanas = $entrenamiento->fresh()->getAttributes();
+        $this->withoutVite()->actingAs($promotor);
+        $this->assertSame(1, app(UsuarioService::class)->countPacientesConContactosPendientes($promotor->id));
+
+        $datos = [
+            'paciente_id' => $paciente->id,
+            'id_entrenamiento' => $entrenamiento->id,
+            'etapa_seguimiento' => 0,
+            'contactado' => true,
+            'fecha' => '04/11/2026',
+            'hora' => '14:00',
+            'modalidad' => Interaccion::MODALIDADES[0],
+            'motivo' => MotivoInteraccion::SEGUIMIENTO_DOS_SEMANAS->value,
+            'seguimiento_pregunta_a' => 'No',
+        ];
+        $ruta = route('interacciones.store');
+        $this->getJson(route('ajax.paciente.entrenamientoActual', $paciente))
+            ->assertJsonPath('etapa_editable_al_crear', 1);
+        $alta = $datos + ['etapa_reprogramada' => 1, 'nueva_fecha_contacto' => '20/11/2026'];
+        $this->post($ruta, array_replace($alta, ['etapa_reprogramada' => 2]))
+            ->assertSessionHasErrors('nueva_fecha_contacto');
+        $this->post($ruta, $alta)->assertSessionHasNoErrors()->assertSessionHas('success');
+        $seguimiento = $paciente->interacciones()->sole();
+        $this->assertSame(1, $seguimiento->etapa_reprogramada);
+        $this->assertSame('2026-11-20', $this->service->getFechaProximoContacto($paciente));
+        $operador = $this->crearUsuario('operador-reprogramacion');
+        $operador->assign(User::ROL_SUPERUSUARIO);
+        $this->actingAs($operador);
+        $edicion = $datos + ['id' => $seguimiento->id, 'etapa_reprogramada' => 1, 'nueva_fecha_contacto' => '21/11/2026'];
+        $this->post($ruta, $edicion)->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->post($ruta, $datos + ['id' => $seguimiento->id, 'observaciones' => 'Corrección'])->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame('2026-11-21', $this->service->getFechaProximoContacto($paciente));
+        $this->getJson(route('ajax.paciente.entrenamientoActual', $paciente))
+            ->assertJsonPath('seguimiento_editable_id', $seguimiento->id)
+            ->assertJsonPath('etapas_pendientes.0.fecha', '21/11/2026')
+            ->assertJsonPath('etapas_pendientes.1.fecha', '16/12/2026');
+
+        $this->post($ruta, array_replace($edicion, ['nueva_fecha_contacto' => null]))->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame('2026-11-18', $this->service->getFechaProximoContacto($paciente));
+        $this->post($ruta, $edicion)->assertSessionHasNoErrors()->assertSessionHas('success');
+
+        $this->travelTo(Carbon::parse('2026-11-21 15:00:00'));
+        $mensual = array_replace($datos, [
+            'motivo' => MotivoInteraccion::SEGUIMIENTO_MENSUAL->value,
+            'etapa_seguimiento' => 1,
+            'fecha' => '21/11/2026',
+        ]);
+        $intento = array_replace($mensual, [
+            'contactado' => false,
+            'motivo_reprogramacion' => MotivoReprogramacion::NO_RESPONDE->value,
+            'nueva_fecha_contacto' => '23/11/2026',
+        ]);
+        $this->post($ruta, $intento)->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame('2026-11-23', $this->service->getFechaProximoContacto($paciente));
+        $this->post($ruta, array_replace($intento, ['nueva_fecha_contacto' => '25/11/2026']))->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame('2026-11-25', substr($this->service->queryGetPacientes()->sole()->nueva_fecha_contacto, 0, 10));
+        $this->get(route('dashboard.pacientes.edit', $paciente))->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('paciente.fecha_proximo_contacto', '25/11/2026')
+            ->where('paciente.proximos_contactos.0.motivo', 'Seguimiento mensual 1')->etc());
+        $paciente->interacciones()->latest('id')->firstOrFail()->delete();
+        $this->assertSame('2026-11-23', $this->service->getFechaProximoContacto($paciente));
+
+        $this->post($ruta, $mensual)->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame('2026-12-16', $this->service->getFechaProximoContacto($paciente));
+        $this->post($ruta, $edicion)->assertSessionHasErrors('nueva_fecha_contacto');
+        $this->assertSame($ventanas, $entrenamiento->fresh()->getAttributes());
+    }
+
+    public function test_la_migracion_recupera_solo_reprogramaciones_de_intentos_no_efectivos(): void
+    {
+        $migracion = require database_path('migrations/2026_12_17_000000_add_etapa_reprogramada_to_interacciones.php');
+        $migracion->down();
+        $paciente = $this->crearPaciente();
+        $entrenamiento = $this->crearEntrenamiento($paciente, ['llamada_mensual_1_inicio' => '2026-01-29']);
+        $datos = [
+            'seguimiento_entrenamiento_id' => $entrenamiento->id,
+            'etapa_seguimiento' => 1,
+            'nueva_fecha_contacto' => '2026-02-03',
+        ];
+        $intento = $this->crearInteraccion($paciente, $datos);
+        $efectivo = $this->crearInteraccion($paciente, array_replace($datos, [
+            'contactado' => true,
+            'etapa_seguimiento' => 0,
+            'motivo' => MotivoInteraccion::SEGUIMIENTO_DOS_SEMANAS,
+        ]));
+
+        $migracion->up();
+        $this->assertSame(1, $intento->fresh()->etapa_reprogramada);
+        $this->assertNull($efectivo->fresh()->etapa_reprogramada);
+        $this->assertSame('2026-02-03', $this->service->getFechaProximoContacto($paciente));
     }
 
     public function test_la_migracion_vincula_el_seguimiento_historico_y_conserva_su_fecha_guardada(): void

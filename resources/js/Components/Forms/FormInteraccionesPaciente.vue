@@ -45,7 +45,7 @@ const {
     submit,
     verFechaHoraContacto,
     verFilaFechaProximoContacto,
-    fechaSugeridaPorCronograma,
+    fechaSoloLectura,
     applyAlertaDefaults,
     fillDataInteraccion,
     registerFormWatchers,
@@ -134,7 +134,7 @@ onMounted(async () => {
                 <FormProximoContacto
                     v-if="verFilaFechaProximoContacto"
                     :form="formContacto"
-                    :solo-lectura="fechaSugeridaPorCronograma"
+                    :solo-lectura="fechaSoloLectura"
                 />
 
                 <FormObservacionesContacto :form="formContacto" />
