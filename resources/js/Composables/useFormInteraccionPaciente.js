@@ -214,10 +214,27 @@ export const useFormInteraccionPaciente = ({ props, entrenamientoActual }) => {
         formContacto.contactado === 1 && esSeguimiento.value && !!entrenamientoActual.value
     );
 
+    const etapaEditable = computed(() => {
+        if (!fechaSugeridaPorCronograma.value || etapaSeguimiento.value == null) {
+            return null;
+        }
+
+        const actual = entrenamientoActual.value;
+        const destino = actual.etapas_pendientes?.[0]?.etapa;
+        if (!props.interaccion?.id) {
+            return destino === etapaSeguimiento.value ? actual.etapa_editable_al_crear : null;
+        }
+
+        return props.interaccion.id === actual.seguimiento_editable_id
+            && props.interaccion.motivo === formContacto.motivo
+            && destino > etapaSeguimiento.value ? destino : null;
+    });
+
     const siguienteFechaCronograma = computed(() => {
         if (props.interaccion?.motivo === formContacto.motivo
             && props.interaccion.seguimiento_entrenamiento_id != null
-            && props.interaccion.seguimiento_entrenamiento_id !== entrenamientoActual.value?.id) {
+            && (props.interaccion.seguimiento_entrenamiento_id !== entrenamientoActual.value?.id
+                || (props.interaccion.contactado === 1 && etapaEditable.value == null))) {
             return props.interaccion.nueva_fecha_contacto;
         }
 
@@ -305,9 +322,13 @@ export const useFormInteraccionPaciente = ({ props, entrenamientoActual }) => {
         formContacto.id_entrenamiento = entrenamientoActual.value?.id ?? null;
         formContacto.etapa_seguimiento = etapaSeguimiento.value;
 
+        const modificarFecha = etapaEditable.value != null
+            && formContacto.nueva_fecha_contacto !== siguienteFechaCronograma.value;
+
         formContacto.transform(data => ({
             ...data,
-            nueva_fecha_contacto: fechaSugeridaPorCronograma.value ? null : data.nueva_fecha_contacto,
+            etapa_reprogramada: modificarFecha ? etapaEditable.value : null,
+            nueva_fecha_contacto: fechaSugeridaPorCronograma.value && !modificarFecha ? null : data.nueva_fecha_contacto,
         })).post(route('interacciones.store'), {
             onError: () => {
                 notification.errorNotification('El formulario contiene errores.');
@@ -331,6 +352,13 @@ export const useFormInteraccionPaciente = ({ props, entrenamientoActual }) => {
 
             if (reagendaEntrenamiento.value) {
                 formContacto.nueva_fecha_contacto = getFechaMasDias(14);
+                return;
+            }
+
+            // El entrenamiento todavía puede estar cargando al abrir la edición.
+            if (formContacto.contactado === 0 && props.interaccion?.contactado === 0
+                && props.interaccion.motivo === formContacto.motivo) {
+                formContacto.nueva_fecha_contacto = props.interaccion.nueva_fecha_contacto;
                 return;
             }
 
@@ -465,7 +493,9 @@ export const useFormInteraccionPaciente = ({ props, entrenamientoActual }) => {
 
         const fieldWatchers = {
             modalidad: () => {
-                formContacto.motivo_reprogramacion = '';
+                if (formContacto.modalidad !== props.interaccion?.modalidad) {
+                    formContacto.motivo_reprogramacion = '';
+                }
             },
             seguimiento_pregunta_a: () => {
                 if (formContacto.seguimiento_pregunta_a !== OPCION_SI) {
@@ -600,7 +630,7 @@ export const useFormInteraccionPaciente = ({ props, entrenamientoActual }) => {
         submit,
         verFechaHoraContacto,
         verFilaFechaProximoContacto,
-        fechaSugeridaPorCronograma,
+        fechaSoloLectura: computed(() => fechaSugeridaPorCronograma.value && etapaEditable.value == null),
         applyAlertaDefaults,
         fillDataInteraccion,
         registerFormWatchers,

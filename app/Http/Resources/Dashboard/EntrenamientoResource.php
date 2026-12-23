@@ -19,15 +19,20 @@ class EntrenamientoResource extends JsonResource
     {
         $resumenProgreso = app(TratamientoService::class)->getResumenProgresoEntrenamiento($this->resource);
 
+        $pendientes = Entrenamiento::queryEtapasPendientes($this->id)->orderBy('etapa')->get();
+        $destino = $pendientes->first()?->etapa;
+        $siguiente = $pendientes->get(1)?->etapa;
+
         return [
             'id' => $this->id,
             'paciente_id' => $this->paciente_id,
             'fecha' => $this->fecha->format('d/m/Y'),
             'sesiones' => $resumenProgreso['sesiones_totales'],
             'seguimientos_mensuales' => $this->seguimientos_mensuales,
-            'etapas_pendientes' => Entrenamiento::queryEtapasPendientes($this->id)
-                ->orderBy('etapa')
-                ->get()
+            'etapa_editable_al_crear' => $siguiente !== null && ! $this->resource->tieneIntentosFallidos($siguiente)
+                ? (int) $siguiente : null,
+            'seguimiento_editable_id' => $destino === null ? null : $this->resource->seguimientoEditableId($destino),
+            'etapas_pendientes' => $pendientes
                 ->map(fn ($etapa) => [
                     'etapa' => (int) $etapa->etapa,
                     'motivo' => $etapa->motivo,
