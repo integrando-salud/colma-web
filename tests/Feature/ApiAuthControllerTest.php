@@ -75,6 +75,33 @@ class ApiAuthControllerTest extends TestCase
         $this->assertNull($paciente->fresh()->fecha_primer_login_app);
     }
 
+    public function test_registra_el_ingreso_con_el_token_del_login(): void
+    {
+        [$user, $paciente] = $this->crearPaciente('12345678', 'secreto');
+        [$otroUsuario] = $this->crearPaciente('87654321', 'secreto');
+        $primerAcceso = now()->startOfSecond();
+        $this->travelTo($primerAcceso);
+
+        $token = $this->postJson('/api/login', [
+            'documento' => $user->documento,
+            'password' => 'secreto',
+        ])->assertOk()->json('token');
+
+        $this->travelTo($primerAcceso->copy()->addDay());
+        $this->postJson('/api/registrar-ingreso')->assertUnauthorized();
+        $this->assertTrue($user->fresh()->ultimo_acceso->equalTo($primerAcceso));
+
+        $this->withToken($token)
+            ->postJson('/api/registrar-ingreso', ['userId' => $otroUsuario->id])
+            ->assertNoContent();
+
+        $user->refresh();
+        $this->assertTrue($user->ultimo_acceso->equalTo(now()));
+        $this->assertSame(1, $user->accesos);
+        $this->assertTrue($paciente->fresh()->fecha_primer_login_app->equalTo($primerAcceso));
+        $this->assertNull($otroUsuario->fresh()->ultimo_acceso);
+    }
+
     public function test_el_listado_muestra_el_ultimo_login_en_el_huso_del_usuario_del_panel(): void
     {
         $this->seed(RolesSeeder::class);

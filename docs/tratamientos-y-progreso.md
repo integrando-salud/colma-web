@@ -80,6 +80,15 @@ funcional ya persistido.
 
 ## API móvil
 
+### `POST /api/registrar-ingreso`
+
+La app llama a este endpoint cuando el paciente entra con una sesión vigente.
+Envía los encabezados `Authorization: Bearer <token>` y `Accept: application/json`.
+La solicitud puede ir sin cuerpo. El servidor actualiza `ultimo_acceso` del
+paciente autenticado con su fecha y hora actuales y responde `204 No Content`.
+Un token ausente o inválido devuelve `401`. Un usuario autenticado sin perfil
+de paciente habilitado para la API devuelve `403`.
+
 ### `GET /api/tratamiento`
 
 Construye semanas, sesiones y `content` desde la versión persistida del
