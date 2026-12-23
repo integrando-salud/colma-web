@@ -15,6 +15,9 @@ Route::middleware(['auth:sanctum', SetUserTimezone::class])->group(function () {
         return new InfoUsuarioResource($request->user());
     });
 
+    Route::post('registrar-ingreso', [PacienteController::class, 'registrarIngreso'])
+        ->name('registrar-ingreso');
+
     Route::post('sync-data-paciente', [PacienteController::class, 'syncData'])
         ->name('sync-data-paciente');
 

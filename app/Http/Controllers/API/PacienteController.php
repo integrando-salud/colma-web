@@ -9,6 +9,7 @@ use App\Services\PacienteService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
 /**
@@ -17,6 +18,15 @@ use Throwable;
  */
 class PacienteController extends PacienteAutenticadoController
 {
+    public function registrarIngreso(Request $request): Response
+    {
+        $this->pacienteAutenticado($request);
+
+        $request->user()->update(['ultimo_acceso' => now()]);
+
+        return response()->noContent();
+    }
+
     /**
      * Sincroniza la información clínica enviada por el paciente autenticado.
      *
