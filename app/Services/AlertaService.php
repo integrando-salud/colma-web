@@ -11,6 +11,7 @@ use App\Models\PresionArterial;
 use App\Models\User;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +20,7 @@ class AlertaService
 {
     public const int DIAS_HASTA_CONTACTO_ALERTA_OPERATIVA = 3;
 
-    private const int DIAS_SIN_SESION_NUEVA = 14;
+    private const int DIAS_SIN_ACTIVIDAD_EN_SESIONES = 14;
 
     private const int DIAS_SIN_INGRESO = 14;
 
@@ -226,7 +227,7 @@ class AlertaService
 
             $inicio = $entrenamiento->fecha->copy()->startOfDay();
             $hoy = $fecha->copy()->startOfDay();
-            $limite = $hoy->copy()->subDays(self::DIAS_SIN_SESION_NUEVA);
+            $limite = $hoy->copy()->subDays(self::DIAS_SIN_ACTIVIDAD_EN_SESIONES);
             if ($inicio->gt($limite)) {
                 return false;
             }
@@ -252,6 +253,26 @@ class AlertaService
 
             $ultimoInicio = max($inicio->toDateTimeString(), $primerProgresoPorSesion->max() ?? '');
             if (substr($ultimoInicio, 0, 10) > $limite->toDateString()) {
+                return false;
+            }
+
+            $completoSesionReciente = $entrenamiento->tratamientoVersion->sesiones()
+                ->selectRaw('1')
+                ->join('tratamiento_elementos as elementos', 'elementos.tratamiento_sesion_id', '=', 'tratamiento_sesiones.id')
+                ->leftJoin('progreso_elementos as progreso', function (JoinClause $join) use ($entrenamiento, $pacienteId) {
+                    $join->on('progreso.tratamiento_elemento_id', '=', 'elementos.id')
+                        ->where('progreso.entrenamiento_id', $entrenamiento->id)
+                        ->where('progreso.paciente_id', $pacienteId)
+                        ->where('progreso.completado', true);
+                })
+                ->groupBy('tratamiento_sesiones.id')
+                ->havingRaw('COUNT(progreso.id) = COUNT(*)')
+                ->havingRaw('MAX(progreso.fecha_estado) BETWEEN ? AND ?', [
+                    $fecha->copy()->subDays(self::DIAS_SIN_ACTIVIDAD_EN_SESIONES), $fecha,
+                ])
+                ->exists();
+
+            if ($completoSesionReciente) {
                 return false;
             }
 
