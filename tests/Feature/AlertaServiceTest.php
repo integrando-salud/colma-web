@@ -155,7 +155,7 @@ class AlertaServiceTest extends TestCase
         $this->registrarProgreso($entrenamiento, $primerElemento->id);
 
         $this->travelTo(Carbon::parse('2026-08-28 23:59:59'));
-        $this->registrarProgreso($entrenamiento, $otroElemento->id);
+        $this->registrarProgreso($entrenamiento, $otroElemento->id, completado: false);
         $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
 
         $this->travelTo(Carbon::parse('2026-08-29 00:00:00'));
@@ -172,10 +172,39 @@ class AlertaServiceTest extends TestCase
         $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
 
         $this->travelTo(Carbon::parse('2026-08-30 12:00:00'));
-        $this->registrarProgreso($entrenamiento, $segundoElemento->id);
+        $this->registrarProgreso($entrenamiento, $segundoElemento->id, completado: false);
         $this->travelTo(Carbon::parse('2026-09-13 00:00:00'));
         $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
         $this->assertSame(2, $paciente->alertas()->count());
+    }
+
+    public function test_omite_la_alerta_durante_14_dias_desde_que_se_completa_una_sesion_iniciada_antes(): void
+    {
+        $paciente = $this->crearPaciente();
+        $entrenamiento = $this->crearEntrenamiento($paciente);
+        $sesiones = $entrenamiento->tratamientoVersion->sesiones();
+        $primera = $sesiones->create(['semana' => 1, 'sesion' => 1]);
+        $descripcion = $primera->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+        $video = $primera->elementos()->create(['tipo' => 'VIDEO', 'orden' => 1, 'contenido' => []]);
+        $sesiones->create(['semana' => 1, 'sesion' => 2])->elementos()->create(['tipo' => 'DESCRIPTION', 'orden' => 0, 'contenido' => []]);
+
+        $this->travelTo(Carbon::parse('2026-08-02 08:00:00'));
+        $this->registrarProgreso($entrenamiento, $descripcion->id);
+        $this->registrarProgreso($entrenamiento, $video->id, completado: false);
+
+        $this->travelTo(Carbon::parse('2026-08-20 10:00:00'));
+        $entrenamiento->progresoElementos()->where('tratamiento_elemento_id', $video->id)
+            ->firstOrFail()->update([
+                'completado' => true,
+                'fecha_estado' => '2026-08-19 08:00:00',
+                'fecha_sincronizacion' => now(),
+            ]);
+
+        $this->travelTo(Carbon::parse('2026-09-02 08:00:00'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 0')->assertSuccessful();
+
+        $this->travelTo(Carbon::parse('2026-09-02 08:00:01'));
+        $this->artisan('alertas:sesiones-sin-iniciar')->expectsOutput('Alertas generadas: 1')->assertSuccessful();
     }
 
     public function test_cuenta_desde_el_entrenamiento_y_exige_una_sesion_habilitada_sin_progreso(): void
@@ -265,12 +294,12 @@ class AlertaServiceTest extends TestCase
         ], array_fill_keys(array_keys(Entrenamiento::DIAS_SUMA), '2026-08-01')));
     }
 
-    private function registrarProgreso(Entrenamiento $entrenamiento, int $elementoId): void
+    private function registrarProgreso(Entrenamiento $entrenamiento, int $elementoId, bool $completado = true): void
     {
         $entrenamiento->progresoElementos()->create([
             'paciente_id' => $entrenamiento->paciente_id,
             'tratamiento_elemento_id' => $elementoId,
-            'completado' => true,
+            'completado' => $completado,
             'fecha_estado' => now(),
             'fecha_sincronizacion' => now(),
         ]);
